@@ -81,8 +81,11 @@ CLI options:
 --output         Output directory
 --preset         default | web-app | apple-android | custom
 --recursive      Recursively scan directories for valid images
--y, --yes        Accept defaults for optional prompts
+-y, --yes        Accept defaults for every prompt (never replaces existing files)
+-f, --force      Replace existing output files with the same names
 ```
+
+`--yes` answers every optional prompt: it uses the `default` preset unless `--preset` is given and picks the image automatically when a `--source` directory holds exactly one. It never replaces existing files; generation stops with an error if any output already exists. Add `--force` to replace them, for example when re-running a build script. Without a terminal, any prompt that would be needed fails with an error instead of waiting for input.
 
 Preset summary:
 

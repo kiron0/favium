@@ -70,6 +70,31 @@ try {
   );
   assert.equal(manifest.icons.length, 2);
 
+  const generateArgs = [
+    "cli/dist/cli.js",
+    "--source",
+    sourcePath,
+    "--output",
+    outputDir,
+    "--preset",
+    "default",
+    "--yes",
+  ];
+  await assert.rejects(
+    execFileAsync(process.execPath, generateArgs),
+    (error: unknown) =>
+      isExecError(error) &&
+      error.code === 1 &&
+      "stdout" in error &&
+      typeof error.stdout === "string" &&
+      error.stdout.includes("Pass --force"),
+  );
+  const forced = await execFileAsync(process.execPath, [
+    ...generateArgs,
+    "--force",
+  ]);
+  assert.match(forced.stdout, /9 file\(s\) created/);
+
   const version = await execFileAsync(process.execPath, [
     "cli/dist/cli.js",
     "--version",

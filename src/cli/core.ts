@@ -9,7 +9,7 @@ import {
   stat,
   writeFile,
 } from "node:fs/promises";
-import { constants as fsConstants } from "node:fs";
+import { constants as fsConstants, type Dirent, type Stats } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { basename, dirname, extname, join, relative, resolve } from "node:path";
 
@@ -72,6 +72,12 @@ export interface GeneratedArtifact {
 const DEFAULT_ICO_SIZES = [16, 32, 48];
 const DEFAULT_PNG_SIZES = [16, 32, 150, 180, 192, 512];
 export const MAX_SOURCE_BYTES = 25 * 1024 * 1024;
+export const MAX_SCAN_DEPTH = 8;
+export const MAX_COLLECTED_IMAGES = 1000;
+const MAX_BASE_NAME_LENGTH = 64;
+const MAX_RASTER_DIMENSION = 8192;
+const SKIPPED_DIRECTORIES = new Set(["node_modules"]);
+const WINDOWS_RESERVED_NAME = /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/;
 const SUPPORTED_IMAGE_EXTENSIONS = new Set([
   ".avif",
   ".gif",
@@ -92,8 +98,10 @@ export function isSupportedImagePath(filePath: string): boolean {
 export function parseSizeList(input: string): number[] {
   const values = input
     .split(",")
-    .map((value) => Number.parseInt(value.trim(), 10))
-    .filter((value) => Number.isInteger(value) && value > 0 && value <= 1024);
+    .map((value) => value.trim())
+    .filter((value) => /^\d+$/.test(value))
+    .map((value) => Number(value))
+    .filter((value) => value > 0 && value <= 1024);
 
   return [...new Set(values)].sort((left, right) => left - right);
 }
@@ -102,15 +110,37 @@ export async function collectImagesFromDirectory(
   directory: string,
   recursive = false,
 ): Promise<string[]> {
-  const entries = await readdir(directory, { withFileTypes: true });
   const files: string[] = [];
+  await walkDirectory(directory, recursive ? MAX_SCAN_DEPTH : 0, files, true);
+  return files.sort((left, right) => left.localeCompare(right));
+}
+
+async function walkDirectory(
+  directory: string,
+  depthRemaining: number,
+  files: string[],
+  isRoot: boolean,
+): Promise<void> {
+  let entries: Dirent[];
+  try {
+    entries = await readdir(directory, { withFileTypes: true });
+  } catch (error) {
+    if (isRoot) throw error;
+    return;
+  }
 
   for (const entry of entries) {
+    if (files.length >= MAX_COLLECTED_IMAGES) return;
+
     const filePath = join(directory, entry.name);
 
     if (entry.isDirectory()) {
-      if (recursive) {
-        files.push(...(await collectImagesFromDirectory(filePath, true)));
+      if (
+        depthRemaining > 0 &&
+        !entry.name.startsWith(".") &&
+        !SKIPPED_DIRECTORIES.has(entry.name)
+      ) {
+        await walkDirectory(filePath, depthRemaining - 1, files, false);
       }
       continue;
     }
@@ -119,8 +149,6 @@ export async function collectImagesFromDirectory(
       files.push(filePath);
     }
   }
-
-  return files.sort((left, right) => left.localeCompare(right));
 }
 
 export function isExternalImageUrl(value: string): boolean {
@@ -132,17 +160,45 @@ export function isExternalImageUrl(value: string): boolean {
   }
 }
 
+export function redactUrl(value: string): string {
+  try {
+    const url = new URL(value);
+    return `${url.origin}${url.pathname}`;
+  } catch {
+    return "[invalid URL]";
+  }
+}
+
+export function isValidColor(value: string): boolean {
+  try {
+    sharp({
+      create: { width: 1, height: 1, channels: 4, background: value },
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function loadImageFromPath(
   filePath: string,
 ): Promise<LoadedImageSource> {
   const absolutePath = resolve(filePath);
   const details = await stat(absolutePath);
+  if (!details.isFile()) {
+    throw new Error(`Not a regular file: ${absolutePath}`);
+  }
   if (details.size > MAX_SOURCE_BYTES) {
     throw new RangeError(
       `Image exceeds ${formatBytes(MAX_SOURCE_BYTES)} limit`,
     );
   }
   const buffer = await readFile(absolutePath);
+  if (buffer.byteLength > MAX_SOURCE_BYTES) {
+    throw new RangeError(
+      `Image exceeds ${formatBytes(MAX_SOURCE_BYTES)} limit`,
+    );
+  }
   const metadata = await sharp(buffer, { animated: true }).metadata();
 
   if (!metadata.width || !metadata.height) {
@@ -168,7 +224,31 @@ export async function loadImageFromPath(
 export async function loadImageFromUrl(
   url: string,
 ): Promise<LoadedImageSource> {
-  const response = await fetch(url, { signal: AbortSignal.timeout(30_000) });
+  if (!isExternalImageUrl(url)) {
+    throw new Error("Image URL must use http or https");
+  }
+
+  const urlObject = new URL(url);
+  if (urlObject.username || urlObject.password) {
+    throw new Error("Image URLs must not include credentials");
+  }
+
+  const label = redactUrl(url);
+  let response: Response;
+  try {
+    response = await fetch(urlObject, {
+      headers: { Accept: "image/*" },
+      signal: AbortSignal.timeout(30_000),
+    });
+  } catch (error) {
+    const reason =
+      error instanceof Error && error.name === "TimeoutError"
+        ? "request timed out"
+        : "network error";
+    throw new Error(`Failed to fetch image from ${label}: ${reason}`, {
+      cause: error,
+    });
+  }
 
   if (!response.ok) {
     throw new Error(
@@ -177,7 +257,8 @@ export async function loadImageFromUrl(
   }
 
   const contentType = response.headers.get("content-type");
-  if (contentType && !contentType.startsWith("image/")) {
+  if (contentType && !/^\s*image\//i.test(contentType)) {
+    await response.body?.cancel().catch(() => undefined);
     throw new Error(
       `URL did not return an image. Received content-type: ${contentType}`,
     );
@@ -185,6 +266,7 @@ export async function loadImageFromUrl(
 
   const contentLength = Number(response.headers.get("content-length"));
   if (Number.isFinite(contentLength) && contentLength > MAX_SOURCE_BYTES) {
+    await response.body?.cancel().catch(() => undefined);
     throw new RangeError(
       `Image exceeds ${formatBytes(MAX_SOURCE_BYTES)} limit`,
     );
@@ -194,16 +276,15 @@ export async function loadImageFromUrl(
   const metadata = await sharp(buffer, { animated: true }).metadata();
 
   if (!metadata.width || !metadata.height) {
-    throw new Error(`Unsupported image payload from ${url}`);
+    throw new Error(`Unsupported image payload from ${label}`);
   }
 
-  const urlObject = new URL(url);
-  const pathname = urlObject.pathname;
+  const pathname = decodePathname(urlObject.pathname);
   const rawName = basename(pathname, extname(pathname)) || "favicon";
 
   return {
     kind: "external-url",
-    label: url,
+    label,
     origin: url,
     buffer,
     width: metadata.width,
@@ -245,14 +326,26 @@ async function readLimitedResponse(response: Response): Promise<Buffer> {
   return Buffer.concat(chunks, totalBytes);
 }
 
+function decodePathname(pathname: string): string {
+  try {
+    return decodeURIComponent(pathname);
+  } catch {
+    return pathname;
+  }
+}
+
 export function sanitizeBaseName(value: string): string {
   const sanitized = value
     .trim()
     .toLowerCase()
     .replace(/[^a-z0-9._-]+/g, "-")
-    .replace(/^-+|-+$/g, "");
+    .slice(0, MAX_BASE_NAME_LENGTH)
+    .replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, "");
 
-  return sanitized || "favicon";
+  if (!sanitized) return "favicon";
+  return WINDOWS_RESERVED_NAME.test(sanitized)
+    ? `favicon-${sanitized}`
+    : sanitized;
 }
 
 export function getPresetBlueprint(
@@ -427,27 +520,44 @@ export async function generateArtifacts(
   plan: CliGenerationPlan,
 ): Promise<GeneratedArtifact[]> {
   validateGenerationPlan(plan);
-  await mkdir(plan.outputDir, { recursive: true });
   const pending: {
     artifact: GeneratedArtifact;
     contents: Buffer | string;
   }[] = [];
+  const requestedSizes = [
+    ...new Set([
+      ...plan.pngOutputs.map((output) => output.size),
+      ...plan.icoSizes,
+    ]),
+  ];
+  const prepared =
+    requestedSizes.length > 0
+      ? await prepareSource(source, Math.max(...requestedSizes))
+      : undefined;
   const pngCache = new Map<number, Promise<Buffer>>();
   const getPng = (size: number): Promise<Buffer> => {
     const cached = pngCache.get(size);
     if (cached) return cached;
-    const rendered = renderPng(source.buffer, size, plan.fit, plan.background);
+    if (!prepared) throw new Error("No image sizes were requested");
+    const rendered = renderPng(prepared, size, plan.fit, plan.background);
     pngCache.set(size, rendered);
     return rendered;
   };
 
-  for (const output of plan.pngOutputs) {
-    const outputPath = join(plan.outputDir, output.filename);
+  const renderedPngs = await Promise.all(
+    plan.pngOutputs.map((output) => getPng(output.size)),
+  );
+  plan.pngOutputs.forEach((output, index) => {
+    const contents = renderedPngs[index];
+    if (!contents) throw new Error(`Failed to render ${output.filename}`);
     pending.push({
-      artifact: { type: "png", filePath: outputPath },
-      contents: await getPng(output.size),
+      artifact: {
+        type: "png",
+        filePath: join(plan.outputDir, output.filename),
+      },
+      contents,
     });
-  }
+  });
 
   if (plan.icoSizes.length > 0) {
     const icoImages = await Promise.all(plan.icoSizes.map(getPng));
@@ -475,6 +585,7 @@ export async function generateArtifacts(
     });
   }
 
+  await mkdir(plan.outputDir, { recursive: true });
   await commitArtifacts(pending, plan.outputDir, plan.overwrite);
   return pending.map(({ artifact }) => artifact);
 }
@@ -539,20 +650,92 @@ function validateOutput(
   }
 }
 
+interface PreparedSource {
+  data: Buffer;
+  width: number;
+  height: number;
+  channels: 1 | 2 | 3 | 4;
+}
+
+export function getRasterDensity(
+  source: Pick<LoadedImageSource, "format" | "width" | "height">,
+  targetSize: number,
+): number | undefined {
+  if (source.format !== "svg") return undefined;
+
+  const shortSide = Math.min(source.width, source.height);
+  const longSide = Math.max(source.width, source.height);
+  if (shortSide <= 0) return undefined;
+
+  const scale = Math.min(
+    targetSize / shortSide,
+    MAX_RASTER_DIMENSION / longSide,
+  );
+  if (scale <= 1) return undefined;
+
+  return Math.min(72 * scale, 100_000);
+}
+
+async function prepareSource(
+  source: LoadedImageSource,
+  targetSize: number,
+): Promise<PreparedSource> {
+  const density = getRasterDensity(source, targetSize);
+  const { data, info } = await sharp(source.buffer, {
+    animated: false,
+    page: 0,
+    pages: 1,
+    ...(density === undefined ? {} : { density }),
+  })
+    .rotate()
+    .resize(targetSize, targetSize, {
+      fit: "outside",
+      withoutEnlargement: true,
+    })
+    .toColourspace("srgb")
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+
+  return {
+    data,
+    width: info.width,
+    height: info.height,
+    channels: info.channels,
+  };
+}
+
 async function renderPng(
-  input: Buffer,
+  prepared: PreparedSource,
   size: number,
   fit: FitMode,
   background: string,
 ): Promise<Buffer> {
-  return sharp(input, { animated: false, page: 0, pages: 1 })
-    .rotate()
+  return sharp(prepared.data, {
+    raw: {
+      width: prepared.width,
+      height: prepared.height,
+      channels: prepared.channels,
+    },
+  })
     .resize(size, size, {
       fit,
       background,
     })
     .png()
     .toBuffer();
+}
+
+async function lstatIfExists(filePath: string): Promise<Stats | undefined> {
+  try {
+    return await lstat(filePath);
+  } catch (error) {
+    if (isErrnoException(error, "ENOENT")) return undefined;
+    throw error;
+  }
+}
+
+function isErrnoException(error: unknown, code: string): boolean {
+  return error instanceof Error && "code" in error && error.code === code;
 }
 
 async function commitArtifacts(
@@ -563,23 +746,16 @@ async function commitArtifacts(
   outputDir: string,
   overwrite: boolean,
 ): Promise<void> {
-  if (!overwrite) {
-    for (const { artifact } of pending) {
-      try {
-        await lstat(artifact.filePath);
-        throw new Error(
-          `Refusing to overwrite existing file: ${artifact.filePath}`,
-        );
-      } catch (error) {
-        if (
-          error instanceof Error &&
-          "code" in error &&
-          error.code === "ENOENT"
-        ) {
-          continue;
-        }
-        throw error;
-      }
+  for (const { artifact } of pending) {
+    const existing = await lstatIfExists(artifact.filePath);
+    if (!existing) continue;
+    if (!overwrite) {
+      throw new Error(
+        `Refusing to overwrite existing file: ${artifact.filePath}`,
+      );
+    }
+    if (existing.isDirectory()) {
+      throw new Error(`Refusing to replace directory: ${artifact.filePath}`);
     }
   }
 
@@ -588,6 +764,7 @@ async function commitArtifacts(
   const backupDir = join(transactionDir, "backup");
   const committed: string[] = [];
   const backups: { backupPath: string; filePath: string }[] = [];
+  let keepTransactionDir = false;
 
   try {
     await mkdir(stagedDir, { recursive: true });
@@ -604,19 +781,14 @@ async function commitArtifacts(
       const stagedPath = join(stagedDir, filename);
 
       if (overwrite) {
-        try {
-          await lstat(filePath);
+        const existing = await lstatIfExists(filePath);
+        if (existing?.isDirectory()) {
+          throw new Error(`Refusing to replace directory: ${filePath}`);
+        }
+        if (existing) {
           const backupPath = join(backupDir, filename);
           await rename(filePath, backupPath);
           backups.push({ backupPath, filePath });
-        } catch (error) {
-          if (
-            !(error instanceof Error) ||
-            !("code" in error) ||
-            error.code !== "ENOENT"
-          ) {
-            throw error;
-          }
         }
         await rename(stagedPath, filePath);
       } else {
@@ -626,23 +798,32 @@ async function commitArtifacts(
     }
   } catch (error) {
     for (const filePath of committed.reverse()) {
-      await rm(filePath, { force: true, recursive: true }).catch(
-        () => undefined,
-      );
+      await rm(filePath, { force: true }).catch(() => undefined);
     }
     for (const { backupPath, filePath } of backups.reverse()) {
-      await rename(backupPath, filePath).catch(() => undefined);
+      try {
+        await rename(backupPath, filePath);
+      } catch {
+        keepTransactionDir = true;
+      }
     }
-    if (
-      !overwrite &&
-      error instanceof Error &&
-      "code" in error &&
-      error.code === "EEXIST"
-    ) {
-      throw new Error("Output changed during generation; transaction aborted");
+    if (keepTransactionDir) {
+      throw new Error(
+        `${error instanceof Error ? error.message : "Write failed"}; previous files were preserved in ${backupDir}`,
+        { cause: error },
+      );
+    }
+    if (!overwrite && isErrnoException(error, "EEXIST")) {
+      throw new Error("Output changed during generation; transaction aborted", {
+        cause: error,
+      });
     }
     throw error;
   } finally {
-    await rm(transactionDir, { recursive: true, force: true });
+    if (!keepTransactionDir) {
+      await rm(transactionDir, { recursive: true, force: true }).catch(
+        () => undefined,
+      );
+    }
   }
 }

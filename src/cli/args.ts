@@ -1,6 +1,7 @@
 import type { CliPreset } from "./core";
 
 export interface CliArgs {
+  force: boolean;
   help: boolean;
   output?: string;
   preset?: CliPreset;
@@ -19,6 +20,7 @@ const PRESETS = new Set<CliPreset>([
 
 export function parseCliArgs(argv: string[]): CliArgs {
   const args: CliArgs = {
+    force: false,
     help: false,
     recursive: false,
     version: false,
@@ -39,6 +41,10 @@ export function parseCliArgs(argv: string[]): CliArgs {
         break;
       case "--recursive":
         args.recursive = true;
+        break;
+      case "--force":
+      case "-f":
+        args.force = true;
         break;
       case "--yes":
       case "-y":

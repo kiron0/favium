@@ -1,4 +1,4 @@
-import Resize from "../utils/resize";
+import { CanvasResizer, withResizer } from "../utils/resize";
 import { assertCanvas, assertCanvasDimensions } from "../utils/canvas";
 
 class Png {
@@ -17,9 +17,12 @@ class Png {
   public generate(size: number): string {
     assertCanvasDimensions(size, size);
 
-    const resizedCanvas = new Resize(this.canvas).resize(size, size);
-    return resizedCanvas.toDataURL("image/png");
+    return withResizer(this.canvas, (resizer) => encodePng(resizer, size));
   }
+}
+
+export function encodePng(resizer: CanvasResizer, size: number): string {
+  return resizer.resize(size, size).toDataURL("image/png");
 }
 
 export default Png;
