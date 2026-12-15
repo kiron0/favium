@@ -1,5 +1,14 @@
-import Resize from "../utils/resize";
-import { assertCanvas } from "../utils/canvas";
+import { CanvasResizer, withResizer } from "../utils/resize";
+import {
+  assertCanvas,
+  base64ToBytes,
+  bytesToBase64,
+  get2dContext,
+} from "../utils/canvas";
+
+const ICON_DIR_HEADER_SIZE = 6;
+const ICON_DIR_ENTRY_SIZE = 16;
+const BITMAP_INFO_HEADER_SIZE = 40;
 
 /**
  * Generates ICO files from a canvas element, supporting multiple sizes.
@@ -25,159 +34,180 @@ class Ico {
    * @throws {Error} If the canvas context is unavailable.
    */
   public generate(sizes: number[] = [16, 32, 48]): string {
-    if (sizes.length === 0) {
-      throw new RangeError("At least one size must be provided");
+    const icoSizes = normalizeIcoSizes(sizes);
+    return withResizer(this.canvas, (resizer) => encodeIco(resizer, icoSizes));
+  }
+}
+
+export function normalizeIcoSizes(sizes: unknown): number[] {
+  if (!Array.isArray(sizes)) {
+    throw new TypeError("Sizes must be an array of integers");
+  }
+
+  if (sizes.length === 0) {
+    throw new RangeError("At least one size must be provided");
+  }
+
+  if (
+    !sizes.every(
+      (size): size is number =>
+        typeof size === "number" &&
+        Number.isInteger(size) &&
+        size > 0 &&
+        size <= 256,
+    )
+  ) {
+    throw new RangeError("Sizes must be positive integers between 1 and 256");
+  }
+
+  return [...new Set(sizes)];
+}
+
+export function encodeIco(resizer: CanvasResizer, sizes: number[]): string {
+  const iconDirEntries: Uint8Array[] = [];
+  const bitmapData: Uint8Array[] = [];
+  let bitmapOffset = ICON_DIR_HEADER_SIZE + ICON_DIR_ENTRY_SIZE * sizes.length;
+
+  for (const size of sizes) {
+    const resizedCanvas = resizer.resize(size, size);
+    const imageData =
+      size >= 256
+        ? createPngImageData(resizedCanvas)
+        : concatBytes([
+            createBitmapInfoHeader(size),
+            createBitmapImageData(resizedCanvas),
+          ]);
+
+    iconDirEntries.push(
+      createIconDirEntry(size, imageData.length, bitmapOffset),
+    );
+    bitmapData.push(imageData);
+    bitmapOffset += imageData.length;
+  }
+
+  const binary = concatBytes([
+    createIconDirHeader(sizes.length),
+    ...iconDirEntries,
+    ...bitmapData,
+  ]);
+  return `data:image/x-icon;base64,${bytesToBase64(binary)}`;
+}
+
+/**
+ * Creates the icon directory header.
+ * @param numImages - Number of images in the ICO file.
+ * @returns Bytes for the header.
+ */
+function createIconDirHeader(numImages: number): Uint8Array {
+  const bytes = new Uint8Array(ICON_DIR_HEADER_SIZE);
+  const view = new DataView(bytes.buffer);
+  view.setUint16(0, 0, true); // Reserved
+  view.setUint16(2, 1, true); // ICO type
+  view.setUint16(4, numImages, true); // Image count
+  return bytes;
+}
+
+/**
+ * Creates an icon directory entry.
+ * @param size - Image size (width and height).
+ * @param bitmapSize - Size of the bitmap data.
+ * @param offset - Offset to the bitmap data.
+ * @returns Bytes for the entry.
+ */
+function createIconDirEntry(
+  size: number,
+  bitmapSize: number,
+  offset: number,
+): Uint8Array {
+  const bytes = new Uint8Array(ICON_DIR_ENTRY_SIZE);
+  const view = new DataView(bytes.buffer);
+  view.setUint8(0, size === 256 ? 0 : size); // Width
+  view.setUint8(1, size === 256 ? 0 : size); // Height
+  view.setUint8(2, 0); // Color count
+  view.setUint8(3, 0); // Reserved
+  view.setUint16(4, 1, true); // Color planes
+  view.setUint16(6, 32, true); // Bits per pixel
+  view.setUint32(8, bitmapSize, true); // Image size
+  view.setUint32(12, offset, true); // Offset
+  return bytes;
+}
+
+/**
+ * Creates the bitmap info header.
+ * @param size - Image size (width and height).
+ * @returns Bytes for the header.
+ */
+function createBitmapInfoHeader(size: number): Uint8Array {
+  const bytes = new Uint8Array(BITMAP_INFO_HEADER_SIZE);
+  const view = new DataView(bytes.buffer);
+  view.setUint32(0, 40, true); // Header size
+  view.setInt32(4, size, true); // Width
+  view.setInt32(8, 2 * size, true); // Height (doubled for mask)
+  view.setUint16(12, 1, true); // Color planes
+  view.setUint16(14, 32, true); // Bits per pixel
+  view.setUint32(16, 0, true); // Compression
+  view.setUint32(20, 0, true); // Image size
+  return bytes;
+}
+
+/**
+ * Creates bitmap image data from a canvas.
+ * @param canvas - The canvas to extract data from.
+ * @returns Bytes of bitmap data.
+ * @throws {Error} If the canvas context is unavailable.
+ */
+function createBitmapImageData(canvas: HTMLCanvasElement): Uint8Array {
+  const ctx = get2dContext(canvas);
+
+  const { width, height } = canvas;
+  const imageData = ctx.getImageData(0, 0, width, height);
+  const rgbaData = imageData.data;
+  const maskRowSize = Math.ceil(width / 32) * 4;
+  const maskSize = maskRowSize * height;
+  const pixelBytes = width * height * 4;
+  const bitmap = new Uint8Array(pixelBytes + maskSize); // No transparency
+
+  // Convert RGBA to BGRA and rotate
+  for (let y = 0; y < height; y++) {
+    const srcRow = y * width * 4;
+    const destRow = (height - 1 - y) * width * 4;
+    for (let x = 0; x < width * 4; x += 4) {
+      const src = srcRow + x;
+      const dest = destRow + x;
+      bitmap[dest] = rgbaData[src + 2] ?? 0; // B
+      bitmap[dest + 1] = rgbaData[src + 1] ?? 0; // G
+      bitmap[dest + 2] = rgbaData[src] ?? 0; // R
+      bitmap[dest + 3] = rgbaData[src + 3] ?? 0; // A
     }
-
-    if (
-      !sizes.every((size) => Number.isInteger(size) && size > 0 && size <= 256)
-    ) {
-      throw new RangeError("Sizes must be positive integers between 1 and 256");
-    }
-
-    const iconDirHeader = this.createIconDirHeader(sizes.length);
-    let iconDirEntries = "";
-    let bitmapData = "";
-
-    for (const size of sizes) {
-      const resizedCanvas = new Resize(this.canvas).resize(size, size);
-      const imageData =
-        size >= 256
-          ? this.createPngImageData(resizedCanvas)
-          : this.createBitmapInfoHeader(size) +
-            this.createBitmapImageData(resizedCanvas);
-      const bitmapSize = imageData.length;
-      const bitmapOffset = 6 + 16 * sizes.length + bitmapData.length;
-
-      iconDirEntries += this.createIconDirEntry(size, bitmapSize, bitmapOffset);
-      bitmapData += imageData;
-    }
-
-    const binary = iconDirHeader + iconDirEntries + bitmapData;
-    return `data:image/x-icon;base64,${btoa(binary)}`;
   }
 
-  /**
-   * Creates the icon directory header.
-   * @param numImages - Number of images in the ICO file.
-   * @returns Binary string for the header.
-   */
-  private createIconDirHeader(numImages: number): string {
-    const buffer = new ArrayBuffer(6);
-    const view = new DataView(buffer);
-    view.setUint16(0, 0, true); // Reserved
-    view.setUint16(2, 1, true); // ICO type
-    view.setUint16(4, numImages, true); // Image count
-    return this.bytesToBinary(new Uint8Array(buffer));
+  return bitmap;
+}
+
+/**
+ * Creates PNG-compressed image data for large ICO entries.
+ */
+function createPngImageData(canvas: HTMLCanvasElement): Uint8Array {
+  const payload = canvas.toDataURL("image/png").split(",")[1];
+
+  if (!payload) {
+    throw new Error("Failed to serialize PNG data");
   }
 
-  /**
-   * Creates an icon directory entry.
-   * @param size - Image size (width and height).
-   * @param bitmapSize - Size of the bitmap data.
-   * @param offset - Offset to the bitmap data.
-   * @returns Binary string for the entry.
-   */
-  private createIconDirEntry(
-    size: number,
-    bitmapSize: number,
-    offset: number,
-  ): string {
-    const buffer = new ArrayBuffer(16);
-    const view = new DataView(buffer);
-    view.setUint8(0, size === 256 ? 0 : size); // Width
-    view.setUint8(1, size === 256 ? 0 : size); // Height
-    view.setUint8(2, 0); // Color count
-    view.setUint8(3, 0); // Reserved
-    view.setUint16(4, 1, true); // Color planes
-    view.setUint16(6, 32, true); // Bits per pixel
-    view.setUint32(8, bitmapSize, true); // Image size
-    view.setUint32(12, offset, true); // Offset
-    return this.bytesToBinary(new Uint8Array(buffer));
+  return base64ToBytes(payload);
+}
+
+function concatBytes(parts: Uint8Array[]): Uint8Array {
+  const totalLength = parts.reduce((sum, part) => sum + part.length, 0);
+  const result = new Uint8Array(totalLength);
+  let offset = 0;
+
+  for (const part of parts) {
+    result.set(part, offset);
+    offset += part.length;
   }
 
-  /**
-   * Creates the bitmap info header.
-   * @param size - Image size (width and height).
-   * @returns Binary string for the header.
-   */
-  private createBitmapInfoHeader(size: number): string {
-    const buffer = new ArrayBuffer(40);
-    const view = new DataView(buffer);
-    view.setUint32(0, 40, true); // Header size
-    view.setInt32(4, size, true); // Width
-    view.setInt32(8, 2 * size, true); // Height (doubled for mask)
-    view.setUint16(12, 1, true); // Color planes
-    view.setUint16(14, 32, true); // Bits per pixel
-    view.setUint32(16, 0, true); // Compression
-    view.setUint32(20, 0, true); // Image size
-    return this.bytesToBinary(new Uint8Array(buffer));
-  }
-
-  /**
-   * Creates bitmap image data from a canvas.
-   * @param canvas - The canvas to extract data from.
-   * @returns Binary string of bitmap data.
-   * @throws {Error} If the canvas context is unavailable.
-   */
-  private createBitmapImageData(canvas: HTMLCanvasElement): string {
-    const ctx = canvas.getContext("2d");
-    if (!ctx) throw new Error("Failed to get 2D context");
-
-    const { width, height } = canvas;
-    const imageData = ctx.getImageData(0, 0, width, height);
-    const rgbaData = imageData.data;
-    const bgraData = new Uint8ClampedArray(rgbaData.length);
-
-    // Convert RGBA to BGRA and rotate
-    for (let y = 0; y < height; y++) {
-      for (let x = 0; x < width; x++) {
-        const src = (y * width + x) * 4;
-        const dest = ((height - 1 - y) * width + x) * 4;
-        bgraData[dest] = rgbaData[src + 2] ?? 0; // B
-        bgraData[dest + 1] = rgbaData[src + 1] ?? 0; // G
-        bgraData[dest + 2] = rgbaData[src] ?? 0; // R
-        bgraData[dest + 3] = rgbaData[src + 3] ?? 0; // A
-      }
-    }
-
-    const maskRowSize = Math.ceil(width / 32) * 4;
-    const maskSize = maskRowSize * height;
-    const bitmapMask = new Uint8Array(maskSize).fill(0); // No transparency
-    return this.bytesToBinary(bgraData) + this.bytesToBinary(bitmapMask);
-  }
-
-  /**
-   * Creates PNG-compressed image data for large ICO entries.
-   */
-  private createPngImageData(canvas: HTMLCanvasElement): string {
-    const payload = canvas.toDataURL("image/png").split(",")[1];
-
-    if (!payload) {
-      throw new Error("Failed to serialize PNG data");
-    }
-
-    return atob(payload);
-  }
-
-  /**
-   * Converts bytes to a binary string in chunks to avoid spreading large arrays.
-   */
-  private bytesToBinary(bytes: ArrayLike<number>): string {
-    const chunkSize = 0x8000;
-    let binary = "";
-
-    for (let i = 0; i < bytes.length; i += chunkSize) {
-      const chunk: number[] = [];
-      const end = Math.min(i + chunkSize, bytes.length);
-      for (let index = i; index < end; index++) {
-        chunk.push(bytes[index] ?? 0);
-      }
-      binary += String.fromCharCode(...chunk);
-    }
-
-    return binary;
-  }
+  return result;
 }
 
 export default Ico;

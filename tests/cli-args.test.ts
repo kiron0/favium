@@ -4,10 +4,12 @@ import { parseCliArgs } from "../src/cli/args";
 
 describe("parseCliArgs", () => {
   it("parses boolean short and long flags", () => {
-    expect(parseCliArgs(["-h", "-v"])).toMatchObject({
+    expect(parseCliArgs(["-h", "-v", "-f"])).toMatchObject({
       help: true,
       version: true,
+      force: true,
     });
+    expect(parseCliArgs([])).toMatchObject({ force: false, yes: false });
   });
 
   it("parses every supported option", () => {
@@ -21,8 +23,10 @@ describe("parseCliArgs", () => {
         "web-app",
         "--recursive",
         "--yes",
+        "--force",
       ]),
     ).toMatchObject({
+      force: true,
       source: "logo.webp",
       output: "public",
       preset: "web-app",

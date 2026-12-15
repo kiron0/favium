@@ -8,10 +8,10 @@ import {
   spinner,
   text,
 } from "@clack/prompts";
-import type { Option } from "@clack/prompts";
+import type { CANCEL_SYMBOL, Option } from "@clack/prompts";
 import { readFileSync } from "node:fs";
 import { stat } from "node:fs/promises";
-import { resolve } from "node:path";
+import { relative, resolve } from "node:path";
 
 import {
   collectImagesFromDirectory,
@@ -19,6 +19,7 @@ import {
   getPresetBlueprint,
   getSuggestedOutputDirectory,
   isExternalImageUrl,
+  isValidColor,
   loadImageFromPath,
   loadImageFromUrl,
   parseSizeList,
@@ -74,24 +75,23 @@ async function main(): Promise<void> {
     const fit = await resolveFitMode(args.yes);
     const background =
       fit === "contain"
-        ? await promptText("Background color for padding", "#ffffff")
+        ? await promptColor("Background color for padding", "#ffffff")
         : "#000000";
-    const overwrite = args.yes
-      ? true
-      : await promptConfirm("Overwrite existing files if needed?", false);
-    const blueprint = await resolveBlueprint(baseName, preset);
+    const overwrite =
+      args.force ||
+      (!args.yes &&
+        (await promptConfirm("Overwrite existing files if needed?", false)));
+    const blueprint = await resolveBlueprint(baseName, preset, args.yes);
     const htmlSnippet = args.yes
       ? blueprint.htmlSnippet
       : await promptConfirm(
           "Generate an HTML snippet file?",
           blueprint.htmlSnippet,
         );
-    const manifest = args.yes
-      ? blueprint.manifest
-      : await promptConfirm(
-          "Generate a web manifest file when relevant sizes exist?",
-          blueprint.manifest,
-        );
+    const manifest =
+      args.yes || !blueprint.manifest
+        ? blueprint.manifest
+        : await promptConfirm("Generate a web manifest file?", true);
 
     const plan: CliGenerationPlan = {
       baseName,
@@ -120,7 +120,13 @@ async function main(): Promise<void> {
 
     const progress = spinner();
     progress.start("Generating favicon assets");
-    const artifacts = await generateArtifacts(source, plan);
+    let artifacts: Awaited<ReturnType<typeof generateArtifacts>>;
+    try {
+      artifacts = await generateArtifacts(source, plan);
+    } catch (error) {
+      progress.error("Generation failed");
+      throw error;
+    }
     progress.stop("Assets generated");
 
     note(
@@ -131,7 +137,12 @@ async function main(): Promise<void> {
     );
     outro(`Done. ${artifacts.length} file(s) created.`);
   } catch (error) {
-    outro(error instanceof Error ? error.message : "Unknown error");
+    const message = error instanceof Error ? error.message : "Unknown error";
+    outro(
+      message.startsWith("Refusing to overwrite existing file")
+        ? `${message}. Pass --force to replace existing files.`
+        : message,
+    );
     process.exitCode = 1;
   }
 }
@@ -151,7 +162,7 @@ function getPackageVersion(): string {
 
 async function resolveSource(args: CliArgs): Promise<LoadedImageSource> {
   if (args.source) {
-    return resolveExplicitSource(args.source, args.recursive);
+    return resolveExplicitSource(args.source, args.recursive, args.yes);
   }
 
   while (true) {
@@ -166,10 +177,9 @@ async function resolveSource(args: CliArgs): Promise<LoadedImageSource> {
 
     try {
       if (sourceMode === "current-dir") {
-        const recursive = await promptConfirm(
-          "Scan subdirectories too?",
-          false,
-        );
+        const recursive =
+          args.recursive ||
+          (await promptConfirm("Scan subdirectories too?", false));
         const files = await collectImagesFromDirectory(
           process.cwd(),
           recursive,
@@ -186,7 +196,7 @@ async function resolveSource(args: CliArgs): Promise<LoadedImageSource> {
         const selected = await promptSelect(
           "Select an image file",
           files.map((filePath) => ({
-            label: filePath.replace(`${process.cwd()}/`, ""),
+            label: relative(process.cwd(), filePath),
             value: filePath,
           })),
         );
@@ -215,6 +225,7 @@ async function resolveSource(args: CliArgs): Promise<LoadedImageSource> {
 async function resolveExplicitSource(
   sourceValue: string,
   recursive: boolean,
+  yes = false,
 ): Promise<LoadedImageSource> {
   if (isExternalImageUrl(sourceValue)) {
     return loadImageFromUrl(sourceValue);
@@ -231,13 +242,17 @@ async function resolveExplicitSource(
       );
     }
 
-    const selected = await promptSelect(
-      "Select an image file",
-      files.map((filePath) => ({
-        label: filePath.replace(`${absolutePath}/`, ""),
-        value: filePath,
-      })),
-    );
+    const [onlyFile] = files;
+    const selected =
+      yes && files.length === 1 && onlyFile
+        ? onlyFile
+        : await promptSelect(
+            "Select an image file",
+            files.map((filePath) => ({
+              label: relative(absolutePath, filePath),
+              value: filePath,
+            })),
+          );
 
     return loadImageFromPath(selected);
   }
@@ -309,6 +324,10 @@ async function resolvePreset(args: CliArgs): Promise<CliPreset> {
     return args.preset;
   }
 
+  if (args.yes) {
+    return "default";
+  }
+
   return promptSelect("Choose an output preset", [
     { label: "Default favicon set", value: "default" },
     { label: "Rich web app set", value: "web-app" },
@@ -326,19 +345,35 @@ async function resolveFitMode(yes: boolean): Promise<FitMode> {
   ]);
 }
 
-async function resolveBlueprint(baseName: string, preset: CliPreset) {
+const DEFAULT_CUSTOM_PNG_SIZES = "16,32,64,128,180,192,256,512";
+const DEFAULT_CUSTOM_ICO_SIZES = "16,32,48,64,256";
+
+async function resolveBlueprint(
+  baseName: string,
+  preset: CliPreset,
+  yes: boolean,
+) {
   if (preset !== "custom") {
     return getPresetBlueprint(preset, baseName);
+  }
+
+  if (yes) {
+    return getPresetBlueprint(
+      "custom",
+      baseName,
+      parseSizeList(DEFAULT_CUSTOM_PNG_SIZES),
+      parseSizeList(DEFAULT_CUSTOM_ICO_SIZES),
+    );
   }
 
   while (true) {
     const defaultPngSizes = await promptText(
       "PNG sizes (comma-separated)",
-      "16,32,64,128,180,192,256,512",
+      DEFAULT_CUSTOM_PNG_SIZES,
     );
     const defaultIcoSizes = await promptText(
       "ICO sizes (comma-separated, max 256)",
-      "16,32,48,64,256",
+      DEFAULT_CUSTOM_ICO_SIZES,
     );
 
     const pngSizes = parseSizeList(defaultPngSizes);
@@ -373,11 +408,11 @@ async function resolveManifestOptions(
     };
   }
 
-  const name = await promptText("Manifest app name", baseName);
-  const shortName = await promptText("Manifest short name", name);
-  const themeColor = await promptText("Theme color", "#111827");
-  const backgroundColor = await promptText("Background color", "#ffffff");
-  const startUrl = await promptText("Start URL", "/");
+  const name = (await promptText("Manifest app name", baseName)) || baseName;
+  const shortName = (await promptText("Manifest short name", name)) || name;
+  const themeColor = await promptColor("Theme color", "#111827");
+  const backgroundColor = await promptColor("Background color", "#ffffff");
+  const startUrl = (await promptText("Start URL", "/")) || "/";
   const display = await promptSelect<ManifestOptions["display"]>(
     "Display mode",
     [
@@ -444,18 +479,35 @@ async function promptText(
   message: string,
   initialValue: string,
 ): Promise<string> {
-  return unwrapPrompt(
+  assertInteractive(message);
+  const value = unwrapPrompt(
     await text({
       message,
       initialValue,
     }),
-  );
+  ) as string | undefined;
+  return (value ?? "").trim();
+}
+
+async function promptColor(
+  message: string,
+  initialValue: string,
+): Promise<string> {
+  while (true) {
+    const value = await promptText(message, initialValue);
+    if (isValidColor(value)) return value;
+    note(
+      "Use a CSS color such as #ffffff, rgb(0 0 0), or transparent.",
+      "Invalid color",
+    );
+  }
 }
 
 async function promptConfirm(
   message: string,
   initialValue: boolean,
 ): Promise<boolean> {
+  assertInteractive(message);
   return unwrapPrompt(
     await confirm({
       message,
@@ -468,6 +520,7 @@ async function promptSelect<T extends string>(
   message: string,
   options: Option<T>[],
 ): Promise<T> {
+  assertInteractive(message);
   return unwrapPrompt(
     await select({
       message,
@@ -476,12 +529,20 @@ async function promptSelect<T extends string>(
   );
 }
 
-function unwrapPrompt<T>(value: T | symbol): T {
+function unwrapPrompt<T>(value: T | typeof CANCEL_SYMBOL): T {
   if (isCancel(value)) {
     exitGracefully();
   }
 
   return value;
+}
+
+function assertInteractive(message: string): void {
+  if (!process.stdin.isTTY || !process.stdout.isTTY) {
+    throw new Error(
+      `Input required but no interactive terminal is available: ${message}. Pass --source, --preset, and --yes to run non-interactively.`,
+    );
+  }
 }
 
 function exitGracefully(): never {
@@ -509,7 +570,8 @@ Options:
   --output         Output directory
   --preset         default | web-app | apple-android | custom
   --recursive      Recursively scan directories for valid images
-  -y, --yes        Accept defaults for optional prompts
+  -y, --yes        Accept defaults for every prompt (never replaces existing files)
+  -f, --force      Replace existing output files with the same names
 `);
 }
 

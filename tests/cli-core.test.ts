@@ -290,7 +290,7 @@ describe("cli-core", () => {
     expect(source.kind).toBe("external-url");
     expect(source.width).toBe(24);
     expect(source.format).toBe("png");
-    expect(source.suggestedBaseName).toBe("logo-20mark");
+    expect(source.suggestedBaseName).toBe("logo-mark");
   });
 
   it("rejects URL sources that return non-image content", async () => {

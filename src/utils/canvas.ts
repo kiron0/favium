@@ -39,3 +39,62 @@ export function assertCanvasDimensions(width: number, height: number): void {
     );
   }
 }
+
+export function createCanvasElement(
+  width?: number,
+  height?: number,
+): HTMLCanvasElement {
+  if (
+    typeof document === "undefined" ||
+    typeof document.createElement !== "function"
+  ) {
+    throw new Error(
+      "Favium requires a browser environment with document.createElement",
+    );
+  }
+
+  const canvas = document.createElement("canvas");
+  if (width !== undefined) canvas.width = width;
+  if (height !== undefined) canvas.height = height;
+  return canvas;
+}
+
+export function get2dContext(
+  canvas: HTMLCanvasElement,
+): CanvasRenderingContext2D {
+  const context = canvas.getContext("2d");
+  if (!context) {
+    throw new Error("Failed to get 2D context");
+  }
+  return context;
+}
+
+export function releaseCanvas(canvas: HTMLCanvasElement): void {
+  canvas.width = 0;
+  canvas.height = 0;
+}
+
+export function bytesToBase64(bytes: Uint8Array): string {
+  const chunkSize = 0x8000;
+  let binary = "";
+
+  for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+    binary += String.fromCharCode.apply(
+      null,
+      bytes.subarray(offset, offset + chunkSize) as unknown as number[],
+    );
+  }
+
+  return btoa(binary);
+}
+
+export function base64ToBytes(base64: string): Uint8Array {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+
+  for (let index = 0; index < binary.length; index++) {
+    bytes[index] = binary.charCodeAt(index);
+  }
+
+  return bytes;
+}

@@ -2,8 +2,14 @@ import { TextIconGeneratorOptions } from "../types";
 import {
   assertCanvas,
   assertCanvasDimensions,
+  createCanvasElement,
+  get2dContext,
   MAX_CANVAS_DIMENSION,
+  releaseCanvas,
 } from "../utils/canvas";
+
+const MAX_MEASURE_DIMENSION = 2048;
+const MAX_MEASURE_PIXELS = MAX_MEASURE_DIMENSION * MAX_MEASURE_DIMENSION;
 
 export class TextIconGenerator {
   private readonly canvas: HTMLCanvasElement;
@@ -20,8 +26,7 @@ export class TextIconGenerator {
    * @throws {Error} If canvas context is unavailable or options are invalid
    */
   public generate(options: TextIconGeneratorOptions = {}): HTMLCanvasElement {
-    const ctx = this.canvas.getContext("2d");
-    if (!ctx) throw new Error("Failed to get 2D context");
+    const ctx = get2dContext(this.canvas);
 
     // Default options
     const defaults: Required<TextIconGeneratorOptions> = {
@@ -53,7 +58,7 @@ export class TextIconGenerator {
       pixelRatio,
     } = {
       ...defaults,
-      ...options,
+      ...withoutUndefined(options),
     };
 
     // Input validation
@@ -94,8 +99,11 @@ export class TextIconGenerator {
     // Set canvas size for high-DPI displays
     this.canvas.width = physicalWidth;
     this.canvas.height = physicalHeight;
-    this.canvas.style.width = `${width}px`;
-    this.canvas.style.height = `${height}px`;
+    const style = (this.canvas as { style?: CSSStyleDeclaration }).style;
+    if (style) {
+      style.width = `${width}px`;
+      style.height = `${height}px`;
+    }
     ctx.setTransform(effectivePixelRatio, 0, 0, effectivePixelRatio, 0, 0);
 
     // Draw background with flexible corner radius
@@ -168,63 +176,53 @@ export class TextIconGenerator {
     text: string,
     fontSize: number,
   ): { vertical: number; horizontal: number } {
-    const tempCanvas = document.createElement("canvas");
-    const tempCtx = tempCanvas.getContext("2d");
-    if (!tempCtx) throw new Error("Failed to get 2D context");
+    const naturalWidth = Math.max(1, 2 * ctx.measureText(text).width || 1);
+    const naturalHeight = Math.max(1, 2 * fontSize);
+    const scale = Math.min(
+      1,
+      MAX_MEASURE_DIMENSION / naturalWidth,
+      MAX_MEASURE_DIMENSION / naturalHeight,
+      Math.sqrt(MAX_MEASURE_PIXELS / (naturalWidth * naturalHeight)),
+    );
 
-    tempCanvas.width = 2 * ctx.measureText(text).width || 1; // Avoid zero width
-    tempCanvas.height = 2 * fontSize;
-    tempCtx.font = ctx.font;
-    tempCtx.textBaseline = "alphabetic";
-    tempCtx.textAlign = "center";
-    tempCtx.fillStyle = "white";
-    tempCtx.fillText(text, tempCanvas.width / 2, tempCanvas.height / 2);
+    const tempCanvas = createCanvasElement(
+      Math.max(1, Math.floor(naturalWidth * scale)),
+      Math.max(1, Math.floor(naturalHeight * scale)),
+    );
 
-    const data = tempCtx.getImageData(
-      0,
-      0,
-      tempCanvas.width,
-      tempCanvas.height,
-    ).data;
+    try {
+      const tempCtx = get2dContext(tempCanvas);
+      const tempWidth = tempCanvas.width;
+      const tempHeight = tempCanvas.height;
 
-    let top: number | undefined,
-      bottom: number | undefined,
-      left: number | undefined,
-      right: number | undefined;
-    for (let y = 0; y < tempCanvas.height; y++) {
-      for (let x = 0; x < tempCanvas.width; x++) {
-        if (data[4 * (y * tempCanvas.width + x)] === 255) {
-          top ??= y;
-          bottom = y;
-          break;
-        }
+      tempCtx.font = ctx.font;
+      tempCtx.textBaseline = "alphabetic";
+      tempCtx.textAlign = "center";
+      tempCtx.fillStyle = "white";
+      if (scale < 1) {
+        tempCtx.setTransform(scale, 0, 0, scale, 0, 0);
       }
-    }
-    for (let x = 0; x < tempCanvas.width; x++) {
-      for (let y = 0; y < tempCanvas.height; y++) {
-        if (data[4 * (y * tempCanvas.width + x)] === 255) {
-          left ??= x;
-          right = x;
-          break;
-        }
-      }
-    }
+      tempCtx.fillText(text, tempWidth / 2 / scale, tempHeight / 2 / scale);
 
-    const canvasCenterY = tempCanvas.height / 2;
-    const canvasCenterX = tempCanvas.width / 2;
-    const textCenterY =
-      top !== undefined && bottom !== undefined
-        ? top + (bottom - top) / 2
+      const data = tempCtx.getImageData(0, 0, tempWidth, tempHeight).data;
+      const bounds = findOpaqueBounds(data, tempWidth, tempHeight);
+
+      const canvasCenterY = tempHeight / 2;
+      const canvasCenterX = tempWidth / 2;
+      const textCenterY = bounds
+        ? bounds.top + (bounds.bottom - bounds.top) / 2
         : canvasCenterY;
-    const textCenterX =
-      left !== undefined && right !== undefined
-        ? left + (right - left) / 2
+      const textCenterX = bounds
+        ? bounds.left + (bounds.right - bounds.left) / 2
         : canvasCenterX;
 
-    return {
-      vertical: canvasCenterY - textCenterY,
-      horizontal: canvasCenterX - textCenterX,
-    };
+      return {
+        vertical: (canvasCenterY - textCenterY) / scale,
+        horizontal: (canvasCenterX - textCenterX) / scale,
+      };
+    } finally {
+      releaseCanvas(tempCanvas);
+    }
   }
 
   /**
@@ -233,7 +231,7 @@ export class TextIconGenerator {
    * @returns The generated canvas element
    */
   static generate(options: TextIconGeneratorOptions = {}): HTMLCanvasElement {
-    const canvas = document.createElement("canvas");
+    const canvas = createCanvasElement();
     const generator = new TextIconGenerator(canvas);
     return generator.generate(options);
   }
@@ -249,6 +247,50 @@ export class TextIconGenerator {
 
     return 1;
   }
+}
+
+function withoutUndefined(
+  options: TextIconGeneratorOptions,
+): TextIconGeneratorOptions {
+  return Object.fromEntries(
+    Object.entries(options).filter(([, value]) => value !== undefined),
+  );
+}
+
+function findOpaqueBounds(
+  data: Uint8ClampedArray,
+  width: number,
+  height: number,
+): { top: number; bottom: number; left: number; right: number } | undefined {
+  let top = -1;
+  let bottom = -1;
+  let left = width;
+  let right = -1;
+
+  for (let y = 0; y < height; y++) {
+    const row = y * width;
+    let first = -1;
+    for (let x = 0; x < width; x++) {
+      if (data[4 * (row + x)] === 255) {
+        first = x;
+        break;
+      }
+    }
+    if (first === -1) continue;
+
+    if (top === -1) top = y;
+    bottom = y;
+    if (first < left) left = first;
+
+    for (let x = width - 1; x > right && x >= first; x--) {
+      if (data[4 * (row + x)] === 255) {
+        right = x;
+        break;
+      }
+    }
+  }
+
+  return top === -1 ? undefined : { top, bottom, left, right };
 }
 
 export default TextIconGenerator;
