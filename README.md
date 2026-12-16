@@ -1,15 +1,18 @@
 # Favium
 
-Favium generates favicon assets from an `HTMLCanvasElement` in the browser. Its separately installable CLI converts image files into favicon bundles.
+Favium generates favicon assets from an `HTMLCanvasElement` in the browser. Its separately installable CLI, `favium-cli`, converts image files into complete favicon bundles.
+
+Documentation and playground: [favium.js.org](https://favium.js.org)
 
 ## Features
 
-- Generate multi-size ICO files from a canvas
-- Generate PNG favicons at arbitrary sizes
-- Accept WebP source images and convert them into PNG/ICO favicon bundles
-- Produce a default favicon bundle or a custom size set
-- Create text-based icons with configurable colors, corners, and pixel ratio
-- Generate favicon files from local images or external image URLs through an interactive CLI
+- Generate multi-size ICO files from a canvas, with 256px entries stored as PNG
+- Generate PNG favicons at any size up to `4096x4096`
+- Produce the default favicon bundle or your own ICO and PNG size sets
+- Create text-based icons with configurable colors, corners, fonts, and pixel ratio
+- Zero runtime dependencies in the browser package
+- CLI for local files, directories, and image URLs, including PNG, JPEG, WebP, GIF, SVG, AVIF, HEIC, and TIFF sources
+- CLI writes the HTML link tags and a web manifest that match the generated files
 
 ## Installation
 
@@ -17,89 +20,17 @@ Favium generates favicon assets from an `HTMLCanvasElement` in the browser. Its 
 npm install favium
 ```
 
-Browser package has zero runtime dependencies. CLI/native image dependencies live in `favium-cli`:
-
-```bash
-npm install --global favium-cli
-```
-
-## CLI
-
-`favium-cli` provides interactive terminal workflow:
+The CLI and its native image dependencies live in a separate package:
 
 ```bash
 npx favium-cli
 ```
 
-The CLI can:
-
-- scan the current directory for valid images
-- accept a custom local file or directory path
-- download and validate an external image URL
-- generate `default`, `web-app`, `apple-android`, or fully custom icon sets
-- choose output directory, base filename, fit mode, overwrite behavior, HTML snippet, and web manifest
-- retry interactive prompts when an entered path, URL, or size list is invalid
-
-By default, Favium writes generated assets into a same-name directory beside the source image.
-
-Example:
-
-```text
-source: ./logo.png
-output: ./logo/
-```
-
-If the source is `./logo.png` and the base name stays `logo`, generated files typically include:
-
-- `logo.ico`
-- `favicon-16x16.png`
-- `favicon-32x32.png`
-- `apple-touch-icon.png`
-- `android-chrome-192x192.png`
-- `android-chrome-512x512.png`
-- `logo.html`
-- `manifest.webmanifest`
-
-Non-interactive example:
+Or install it globally to get the `favium` command:
 
 ```bash
-favium --source ./logo.png --preset web-app --yes
+npm install --global favium-cli
 ```
-
-WebP input example:
-
-```bash
-favium --source ./logo.webp --preset web-app --yes
-```
-
-CLI options:
-
-```text
--h, --help       Show this help message
--v, --version    Show the current version
---source         Local file, local directory, or external image URL
---output         Output directory
---preset         default | web-app | apple-android | custom
---recursive      Recursively scan directories for valid images
--y, --yes        Accept defaults for every prompt (never replaces existing files)
--f, --force      Replace existing output files with the same names
-```
-
-`--yes` answers every optional prompt: it uses the `default` preset unless `--preset` is given and picks the image automatically when a `--source` directory holds exactly one. It never replaces existing files; generation stops with an error if any output already exists. Add `--force` to replace them, for example when re-running a build script. Without a terminal, any prompt that would be needed fails with an error instead of waiting for input.
-
-Preset summary:
-
-- `default`: classic favicon output including `favicon-16x16.png`, `favicon-32x32.png`, `apple-touch-icon.png`, `android-chrome-192x192.png`, `android-chrome-512x512.png`, `mstile-150x150.png`, HTML, and `manifest.webmanifest`
-- `web-app`: broader modern set including extra `64`, `128`, and `256` PNG outputs plus `favicon.ico`
-- `apple-android`: focused mobile-oriented set with Apple touch icon, Android icons, and a smaller ICO
-- `custom`: custom PNG sizes and ICO sizes, with filenames generated from the chosen base name
-
-## Requirements
-
-- Node.js 22+ for CLI
-- Browser or browser-like runtime with `document`, `HTMLCanvasElement`, and `CanvasRenderingContext2D`
-- Canvas content must be origin-clean if you want `getImageData()` and `toDataURL()` to succeed
-- Canvas inputs and generated browser outputs are limited to `4096x4096` pixels
 
 ## Quick Start
 
@@ -135,6 +66,8 @@ import {
   FaviconComposer,
   IcoGenerator,
   ImageBundleGenerator,
+  MAX_CANVAS_DIMENSION,
+  MAX_CANVAS_PIXELS,
   PngGenerator,
   TextIconGenerator,
 } from "favium";
@@ -183,6 +116,29 @@ When you pass custom bundle options, the result always includes:
 
 Named fields such as `png32` or `png512` are also included when those standard sizes are part of `pngSizes`.
 
+All sizes are validated before any rendering starts, so an invalid size throws without doing partial work.
+
+### `IcoGenerator`
+
+```ts
+import { IcoGenerator } from "favium";
+
+const ico = new IcoGenerator(canvas).generate([16, 32, 48, 256]);
+```
+
+Sizes must be integers from 1 to 256, and at least one is required. Duplicate sizes are collapsed into a single entry.
+
+### `PngGenerator` and `CanvasResize`
+
+```ts
+import { CanvasResize, PngGenerator } from "favium";
+
+const png = new PngGenerator(canvas).generate(192);
+const resized = new CanvasResize(canvas).resize(64, 64);
+```
+
+`CanvasResize` never modifies the source canvas, so repeated `resize()` calls on one instance always resample from the original.
+
 ### `TextIconGenerator`
 
 ```ts
@@ -210,15 +166,95 @@ const iconCanvas = TextIconGenerator.generate({
 });
 ```
 
-If `pixelRatio` is omitted, Favium uses `window.devicePixelRatio` when available and falls back to `1`. Implicit ratios are capped when needed to keep the physical canvas within `4096x4096`; an explicitly oversized ratio throws.
+If `pixelRatio` is omitted, Favium uses `window.devicePixelRatio` when available and falls back to `1`. Implicit ratios are capped when needed to keep the physical canvas within `4096x4096`; an explicitly oversized ratio throws. Options set to `undefined` fall back to their defaults.
+
+## CLI
+
+Run it interactively:
+
+```bash
+npx favium-cli
+```
+
+The CLI can:
+
+- scan the current directory for valid images, optionally recursively
+- accept a local file or directory path
+- download and validate an image URL
+- generate `default`, `web-app`, `apple-android`, or fully custom icon sets
+- choose the output directory, base filename, fit mode, overwrite behavior, HTML snippet, and web manifest
+- retry prompts when an entered path, URL, color, or size list is invalid
+
+By default, Favium writes generated assets into a same-name directory beside the source image:
+
+```text
+source: ./logo.png
+output: ./logo/
+```
+
+Non-interactive examples:
+
+```bash
+npx favium-cli --source ./logo.png --preset web-app --yes
+```
+
+```bash
+npx favium-cli --source ./logo.svg --output ./public --yes --force
+```
+
+Options:
+
+```text
+-h, --help       Show this help message
+-v, --version    Show the current version
+--source         Local file, local directory, or external image URL
+--output         Output directory
+--preset         default | web-app | apple-android | custom
+--recursive      Recursively scan directories for valid images
+-y, --yes        Accept defaults for every prompt (never replaces existing files)
+-f, --force      Replace existing output files with the same names
+```
+
+`--yes` answers every optional prompt: it uses the `default` preset unless `--preset` is given and picks the image automatically when a `--source` directory holds exactly one. It never replaces existing files; generation stops with an error if any output already exists. Add `--force` to replace them, for example when re-running a build script. Without a terminal, any prompt that would be needed fails with an error instead of waiting for input.
+
+### Presets
+
+| Preset          | ICO sizes            | PNG files                                                                                                                                                                                            |
+| --------------- | -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `default`       | 16, 32, 48           | `favicon-16x16.png`, `favicon-32x32.png`, `mstile-150x150.png`, `apple-touch-icon.png`, `android-chrome-192x192.png`, `android-chrome-512x512.png`                                                   |
+| `web-app`       | 16, 32, 48, 64, 256  | `favicon-16x16.png`, `favicon-32x32.png`, `<base>-64x64.png`, `<base>-128x128.png`, `apple-touch-icon.png`, `android-chrome-192x192.png`, `android-chrome-256x256.png`, `android-chrome-512x512.png` |
+| `apple-android` | 16, 32, 48           | `apple-touch-icon.png`, `android-chrome-192x192.png`, `android-chrome-512x512.png`                                                                                                                   |
+| `custom`        | your list, up to 256 | `<base>-<size>x<size>.png` for each size you enter, up to 1024                                                                                                                                       |
+
+Every preset also writes `<base>.ico`, a `<base>.html` file with the link tags, and `manifest.webmanifest` when 192 or 512 icons are part of the set. With `--yes`, the `custom` preset uses PNG sizes `16,32,64,128,180,192,256,512` and ICO sizes `16,32,48,64,256`.
+
+### Sources and limits
+
+- Supported inputs: PNG, JPEG, WebP, GIF, SVG, AVIF, HEIC, and TIFF. Animated images use their first frame.
+- Small SVG sources are rasterized at the largest requested size, so outputs stay sharp.
+- Source files and downloads are limited to 25 MB. URLs must use http or https, and URLs containing credentials are rejected before any request is made.
+- Recursive scans skip `node_modules` and hidden folders and stop after 1000 images or 8 levels.
+
+### Safe output
+
+- All files are rendered first, then written through a staging directory, so a failed run leaves no partial output.
+- Without `--force` or the overwrite prompt, existing files are never touched.
+- With overwrite enabled, existing files are backed up during the write and restored if anything fails. Directories with an output's name are never replaced.
+- Base names are sanitized for filesystems, including Windows reserved names such as `con`.
+
+## Requirements
+
+- Node.js 22+ for the CLI
+- Browser or browser-like runtime with `document`, `HTMLCanvasElement`, and `CanvasRenderingContext2D`
+- Canvas content must be origin-clean for `getImageData()` and `toDataURL()` to succeed
+- Canvas inputs and generated browser outputs are limited to `4096x4096` pixels
 
 ## Notes
 
 - ICO generation uses PNG-compressed payloads for `256x256` entries to improve compatibility with common icon readers.
-- `IcoGenerator.generate()` requires at least one size.
-- `Resize` progressively downsamples large canvases before the final draw for better output quality.
+- Bundles share one progressive downscaling pass across all sizes and release intermediate canvases afterwards, which keeps memory low on mobile browsers.
+- Calling the library without a DOM throws a clear error instead of a `ReferenceError`.
 - The CLI uses Sharp and png-to-ico to generate real favicon files in Node.js.
-- CLI manifest output is written as `manifest.webmanifest`.
 
 ## License
 
