@@ -2,7 +2,7 @@
 
 Notable changes follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.3.0] - 2026-12-16
 
 ### Breaking
 
@@ -74,5 +74,6 @@ Notable changes follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Added initial WebP input support and non-interactive CLI argument parsing
 - Tightened input validation and project linting
 
+[0.3.0]: https://github.com/kiron0/favium/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/kiron0/favium/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/kiron0/favium/releases/tag/v0.1.1

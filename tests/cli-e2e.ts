@@ -99,7 +99,7 @@ try {
     "cli/dist/cli.js",
     "--version",
   ]);
-  assert.match(version.stdout, /^favium 0\.2\.0/);
+  assert.match(version.stdout, /^favium 0\.3\.0/);
 
   await assert.rejects(
     execFileAsync(process.execPath, ["cli/dist/cli.js", "--unknown"]),
