@@ -1,6 +1,6 @@
 {
   "name": "favium-cli",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Favium CLI converts image files, including WebP, into PNG/ICO favicon bundles.",
   "bin": {
     "favium": "./dist/cli.js"
