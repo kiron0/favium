@@ -1,6 +1,6 @@
 # Favium
 
-Favium generates favicon assets from an `HTMLCanvasElement` in the browser. Its separately installable CLI, `favium-cli`, converts image files into complete favicon bundles.
+Favium generates favicon assets from an `HTMLCanvasElement` in the browser. The same package includes a CLI that converts image files into complete favicon bundles.
 
 Documentation and playground: [favium.js.org](https://favium.js.org)
 
@@ -10,7 +10,7 @@ Documentation and playground: [favium.js.org](https://favium.js.org)
 - Generate PNG favicons at any size up to `4096x4096`
 - Produce the default favicon bundle or your own ICO and PNG size sets
 - Create text-based icons with configurable colors, corners, fonts, and pixel ratio
-- Zero runtime dependencies in the browser package
+- Browser imports keep Node.js dependencies out of your browser bundle
 - CLI for local files, directories, and image URLs, including PNG, JPEG, WebP, GIF, SVG, AVIF, HEIC, and TIFF sources
 - CLI writes the HTML link tags and a web manifest that match the generated files
 
@@ -20,16 +20,16 @@ Documentation and playground: [favium.js.org](https://favium.js.org)
 npm install favium
 ```
 
-The CLI and its native image dependencies live in a separate package:
+This installs both the browser library and the CLI, including the native image processor `sharp`. Run the installed CLI with `npx favium`, or try the latest release without a project install:
 
 ```bash
-npx favium-cli
+npx favium@latest
 ```
 
 Or install it globally to get the `favium` command:
 
 ```bash
-npm install --global favium-cli
+npm install --global favium
 ```
 
 ## Quick Start
@@ -173,7 +173,7 @@ If `pixelRatio` is omitted, Favium uses `window.devicePixelRatio` when available
 Run it interactively:
 
 ```bash
-npx favium-cli
+npx favium
 ```
 
 The CLI can:
@@ -195,11 +195,11 @@ output: ./logo/
 Non-interactive examples:
 
 ```bash
-npx favium-cli --source ./logo.png --preset web-app --yes
+npx favium --source ./logo.png --preset web-app --yes
 ```
 
 ```bash
-npx favium-cli --source ./logo.svg --output ./public --yes --force
+npx favium --source ./logo.svg --output ./public --yes --force
 ```
 
 Options:

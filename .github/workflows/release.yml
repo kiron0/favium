@@ -50,15 +50,9 @@ jobs:
         shell: bash
         run: |
           VERSION=$(node -p "require('./package.json').version")
-          CLI_VERSION=$(node -p "require('./cli/package.json').version")
 
           if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
             echo "Invalid package version: $VERSION" >&2
-            exit 1
-          fi
-
-          if [ "$VERSION" != "$CLI_VERSION" ]; then
-            echo "favium ($VERSION) and favium-cli ($CLI_VERSION) versions differ." >&2
             exit 1
           fi
 
@@ -89,15 +83,9 @@ jobs:
         if: steps.release.outputs.exists == 'false'
         run: npm run check
 
-      - name: Run compiled CLI end-to-end test
-        if: steps.release.outputs.exists == 'false'
-        run: npm run test:cli
-
       - name: Verify package contents
         if: steps.release.outputs.exists == 'false'
-        run: |
-          npm pack --dry-run
-          npm pack --dry-run --workspace=favium-cli
+        run: npm pack --dry-run
 
       - name: Verify or create version tag
         if: steps.release.outputs.exists == 'false'
@@ -153,7 +141,7 @@ jobs:
           \`\`\`bash
           npm install favium
           # CLI
-          npx favium-cli
+          npx favium
           \`\`\`
 
           **Full changelog:** https://github.com/${{ github.repository }}/commits/${{ steps.meta.outputs.tag }}

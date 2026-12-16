@@ -2,6 +2,14 @@
 
 Notable changes follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.4.0] - 2026-12-16
+
+### Changed
+
+- The `favium` package includes the browser library and the CLI. Replace `npx favium-cli` with `npx favium`. The CLI still requires Node.js 22 or newer.
+- For global installs, run `npm uninstall -g favium-cli` before `npm install -g favium` because both packages provide the same command.
+- Installing `favium` now installs the CLI dependencies, including native `sharp`. Browser imports and bundle contents are unchanged.
+
 ## [0.3.0] - 2026-12-16
 
 ### Breaking
@@ -74,6 +82,7 @@ Notable changes follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Added initial WebP input support and non-interactive CLI argument parsing
 - Tightened input validation and project linting
 
+[0.4.0]: https://github.com/kiron0/favium/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/kiron0/favium/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/kiron0/favium/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/kiron0/favium/releases/tag/v0.1.1
