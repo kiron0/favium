@@ -1,16 +1,16 @@
 {
   "name": "favium",
-  "description": "Favium generates favicon PNG/ICO assets from canvas in the browser.",
-  "version": "0.3.0",
+  "description": "Generate PNG and ICO favicons from a browser canvas or image files with the Favium CLI.",
+  "version": "0.4.0",
   "source": "src/index.ts",
   "main": "./dist/index.js",
   "module": "./dist/index.mjs",
   "types": "./dist/index.d.ts",
   "browser": "./dist/index.mjs",
   "sideEffects": false,
-  "workspaces": [
-    "cli"
-  ],
+  "bin": {
+    "favium": "./dist/cli.js"
+  },
   "files": [
     "dist",
     "README.md",
@@ -55,25 +55,28 @@
   "packageManager": "bun@1.4.5",
   "scripts": {
     "build": "tsup",
-    "build:cli": "tsup --config cli/tsup.config.ts",
     "build:watch": "tsup --watch",
-    "cli": "npm run cli --workspace=favium-cli --",
-    "check": "npm run lint && npm run typecheck && npm run test:coverage && npm run build",
+    "cli": "node dist/cli.js",
+    "check": "npm run lint && npm run typecheck && npm run test:coverage && npm run test:cli",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
     "prepack": "npm run build",
-    "prepublishOnly": "npm run check && npm run test:cli && npm run test:browser",
+    "prepublishOnly": "npm run check && npm run test:browser",
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
     "test:watch": "vitest",
     "test:browser": "npm run build && playwright test",
-    "test:cli": "npm run build:cli && node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --experimental-strip-types tests/cli-e2e.ts",
+    "test:cli": "npm run build && node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --experimental-strip-types tests/cli-e2e.ts",
     "typecheck": "tsc --noEmit"
   },
-  "devDependencies": {
+  "dependencies": {
     "@clack/prompts": "^1.9.0",
+    "png-to-ico": "^3.0.2",
+    "sharp": "^0.35.6"
+  },
+  "devDependencies": {
     "@eslint/js": "^10.0.1",
     "@playwright/test": "^1.66.0",
     "@types/node": "^26.6.12",
@@ -81,9 +84,7 @@
     "eslint": "^10.17.0",
     "globals": "^17.15.0",
     "jiti": "^2.7.0",
-    "png-to-ico": "^3.0.2",
     "prettier": "^3.10.3",
-    "sharp": "^0.35.6",
     "terser": "^5.51.4",
     "tsup": "^9.0.0",
     "typescript": "^6.0.3",

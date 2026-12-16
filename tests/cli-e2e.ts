@@ -7,8 +7,10 @@ import { promisify } from "node:util";
 
 import sharp from "sharp";
 
+import pkg from "../package.json" with { type: "json" };
+
 const execFileAsync = promisify(execFile);
-const directory = await mkdtemp(join(tmpdir(), "favium-cli-e2e-"));
+const directory = await mkdtemp(join(tmpdir(), "favium-e2e-"));
 
 function isExecError(
   error: unknown,
@@ -36,20 +38,17 @@ try {
     .webp()
     .toFile(sourcePath);
 
-  const { stdout } = await execFileAsync(
-    process.execPath,
-    [
-      "cli/dist/cli.js",
-      "--source",
-      sourcePath,
-      "--output",
-      outputDir,
-      "--preset",
-      "default",
-      "--yes",
-    ],
-    { cwd: process.cwd() },
-  );
+  const generateArgs = [
+    pkg.bin.favium,
+    "--source",
+    sourcePath,
+    "--output",
+    outputDir,
+    "--preset",
+    "default",
+    "--yes",
+  ];
+  const { stdout } = await execFileAsync(process.execPath, generateArgs);
 
   assert.match(stdout, /9 file\(s\) created/);
   const pngMeta = await sharp(join(outputDir, "favicon-32x32.png")).metadata();
@@ -70,16 +69,6 @@ try {
   );
   assert.equal(manifest.icons.length, 2);
 
-  const generateArgs = [
-    "cli/dist/cli.js",
-    "--source",
-    sourcePath,
-    "--output",
-    outputDir,
-    "--preset",
-    "default",
-    "--yes",
-  ];
   await assert.rejects(
     execFileAsync(process.execPath, generateArgs),
     (error: unknown) =>
@@ -96,13 +85,13 @@ try {
   assert.match(forced.stdout, /9 file\(s\) created/);
 
   const version = await execFileAsync(process.execPath, [
-    "cli/dist/cli.js",
+    pkg.bin.favium,
     "--version",
   ]);
-  assert.match(version.stdout, /^favium 0\.3\.0/);
+  assert.equal(version.stdout.trim(), `favium ${pkg.version}`);
 
   await assert.rejects(
-    execFileAsync(process.execPath, ["cli/dist/cli.js", "--unknown"]),
+    execFileAsync(process.execPath, [pkg.bin.favium, "--unknown"]),
     (error: unknown) =>
       isExecError(error) &&
       error.code === 1 &&
