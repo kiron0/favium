@@ -53,6 +53,9 @@
   },
   "homepage": "https://favium.js.org",
   "packageManager": "bun@1.4.5",
+  "engines": {
+    "node": ">=22.0.0"
+  },
   "scripts": {
     "build": "tsup",
     "build:watch": "tsup --watch",
